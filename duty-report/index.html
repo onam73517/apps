@@ -73,6 +73,19 @@
   input[type="date"].field::-webkit-calendar-picker-indicator{
     filter:invert(.85);opacity:.85;cursor:pointer;padding:6px;
   }
+
+  /* 날짜 빠른 선택 (전날 / 오늘) */
+  .dateRow{display:flex;gap:8px;align-items:stretch}
+  .dateRow input[type="date"].field{flex:1;min-width:0}
+  .dateQuick{display:flex;gap:6px;flex:0 0 auto}
+  .dBtn{
+    min-width:50px;min-height:50px;padding:0 10px;border:0;border-radius:var(--r-in);
+    background:var(--fill);color:var(--text);
+    font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;
+    transition:transform .12s ease-out,background-color .15s ease-out;
+  }
+  .dBtn:active{transform:scale(.95);background:var(--fill-hi)}
+  .dBtn[aria-pressed="true"]{background:var(--gold);color:var(--on-gold);font-weight:800}
   textarea.field{
     min-height:92px;padding:12px 14px;line-height:1.55;font-weight:500;
     resize:vertical;
@@ -262,8 +275,14 @@
 
     <div class="group">
       <label class="label" for="date">날짜</label>
-      <input class="field" id="date" type="date">
-      <p class="hint">오늘 날짜와 요일이 자동으로 들어갑니다. 다른 날짜로 만들 때만 바꿔 주세요.</p>
+      <div class="dateRow">
+        <input class="field" id="date" type="date">
+        <div class="dateQuick" role="group" aria-label="날짜 빠른 선택">
+          <button type="button" class="dBtn" id="datePrev" aria-pressed="false">전날</button>
+          <button type="button" class="dBtn" id="dateToday" aria-pressed="false">오늘</button>
+        </div>
+      </div>
+      <p class="hint">근무 주기에 맞춰 날짜가 자동으로 들어갑니다. 야간근무는 다음 날 오후 1시 전까지 전날(야간 시작일)로 잡히고, 다르게 볼 때만 전날·오늘을 누르거나 직접 바꿔 주세요.</p>
     </div>
 
     <div class="group">
@@ -367,7 +386,8 @@
     count:'dutyweb_count',
     reporter:'dutyweb_reporter',
     handle:'dutyweb_note_handle',
-    special:'dutyweb_note_special'
+    special:'dutyweb_note_special',
+    session:'dutyweb_session_date'
   };
 
   var WD = ['일','월','화','수','목','금','토'];
@@ -382,6 +402,38 @@
     return new Date(+m[1], +m[2]-1, +m[3]);
   }
 
+  /* ───────── 교대근무 주기 (4일 순환: 주간 → 야간 → 비번 → 휴무) ─────────
+     기준일 2026-12-20(일) = 주간, 2026-12-21(월) = 야간, 2026-12-22(화) = 비번, 2026-12-23(수) = 휴무.
+     이후 4일마다 같은 순서로 반복한다(로컬 타임존 날짜 기준). */
+  var CYCLE_BASE = new Date(2026, 11, 20);
+  var CYCLE_KINDS = ['주간', '야간', '비번', '휴무'];
+  var NIGHT_CUTOFF_HOUR = 13; // 야간근무를 마친 다음 날(비번일) 13:00까지는 전날(야간 시작일)을 기본 날짜로 본다
+
+  function addDays(d, n){ return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function cycleKindAt(d){
+    var a = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    var b = Date.UTC(CYCLE_BASE.getFullYear(), CYCLE_BASE.getMonth(), CYCLE_BASE.getDate());
+    var diff = Math.floor((a - b) / 86400000);
+    return CYCLE_KINDS[((diff % 4) + 4) % 4];
+  }
+  function shiftForKind(kind){ return (kind === '주간' || kind === '야간') ? kind : ''; }
+  /* now(날짜·시각) 기준 기본 근무 일지 날짜와 근무 구분
+     - 주간근무일: 오늘 · 주간
+     - 야간근무일: 오늘 · 야간
+     - 비번일(어제가 야간근무일) 00:00~12:59: 어제(야간근무를 시작한 날) · 야간
+     - 비번일 13:00 이후 또는 휴무일: 오늘 날짜 · 근무 구분 없음 */
+  function getDefaultDutyState(now){
+    now = now || new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    var kind = cycleKindAt(today);
+    if(kind === '주간') return { date: today, shift: '주간', kind: kind };
+    if(kind === '야간') return { date: today, shift: '야간', kind: kind };
+    if(kind === '비번' && now.getHours() < NIGHT_CUTOFF_HOUR){
+      return { date: addDays(today, -1), shift: '야간', kind: kind };
+    }
+    return { date: today, shift: '', kind: kind };
+  }
+
   /* ───────── 상태 (빈 틀: 입력칸은 모두 비어 있고, 사용자가 입력한 값만 localStorage에 저장) ───────── */
   var state = {
     date: todayDate(),
@@ -393,10 +445,13 @@
     noteSpecial: ''
   };
   var dateTouched = false;
+  var savedSession = null;
 
   function readSaved(){
     try{
       var v, n;
+      v = localStorage.getItem(K.session);
+      if(v !== null) savedSession = v;
       v = localStorage.getItem(K.shift);
       if(v === '주간' || v === '야간') state.shift = v;
       v = localStorage.getItem(K.team);
@@ -421,6 +476,8 @@
   var cv = document.getElementById('cv');
   var ctx = cv.getContext('2d');
   var elDate = document.getElementById('date');
+  var elDatePrev = document.getElementById('datePrev');
+  var elDateToday = document.getElementById('dateToday');
   var elTeam = document.getElementById('team');
   var elCount = document.getElementById('count');
   var elReporter = document.getElementById('reporter');
@@ -998,6 +1055,11 @@
   }
 
   /* ───────── UI 동기화 ───────── */
+  function syncDateQuick(){
+    var t = todayDate();
+    elDatePrev.setAttribute('aria-pressed', sameDay(state.date, addDays(t, -1)) ? 'true' : 'false');
+    elDateToday.setAttribute('aria-pressed', sameDay(state.date, t) ? 'true' : 'false');
+  }
   function syncControls(){
     elDate.value = toInputValue(state.date);
     elTeam.value = state.team;
@@ -1012,6 +1074,7 @@
       b.setAttribute('aria-pressed', (+b.dataset.team === state.team) ? 'true' : 'false');
     });
     syncClearButtons();
+    syncDateQuick();
   }
   function syncClearButtons(){
     elClearHandle.setAttribute('aria-pressed', (state.noteHandle || '').trim() === '' ? 'true' : 'false');
@@ -1027,14 +1090,50 @@
   /* ───────── 이벤트 ───────── */
   elDate.addEventListener('change', function(){
     var d = parseInputValue(elDate.value);
-    if(d){ state.date = d; dateTouched = true; render(); }
+    if(d){
+      state.date = d; dateTouched = true;
+      save(K.session, toInputValue(state.date));
+      syncDateQuick();
+      render();
+    }
   });
+
+  /* 빠른 선택(전날/오늘): 그 날짜의 교대 주기에 맞는 근무 구분을 함께 맞춘다 */
+  function setDateByQuick(targetDate){
+    state.date = targetDate;
+    dateTouched = true;
+    elDate.value = toInputValue(state.date);
+    state.shift = shiftForKind(cycleKindAt(targetDate));
+    segBtns.forEach(function(x){ x.setAttribute('aria-checked', x.dataset.shift === state.shift ? 'true' : 'false'); });
+    save(K.shift, state.shift);
+    save(K.session, toInputValue(state.date));
+    syncDateQuick();
+    render();
+  }
+  elDatePrev.addEventListener('click', function(){ setDateByQuick(addDays(todayDate(), -1)); });
+  elDateToday.addEventListener('click', function(){ setDateByQuick(todayDate()); });
 
   segBtns.forEach(function(b){
     b.addEventListener('click', function(){
       state.shift = b.dataset.shift;
+      /* 날짜를 직접 바꾸지 않은 상태라면: 00:00~12:59에 '야간'은 전날(야간 시작일)로,
+         '주간'은 오늘로 자연스럽게 맞춰 준다. 사용자가 날짜를 직접 고친 뒤에는 건드리지 않는다. */
+      var now = new Date();
+      var today = todayDate();
+      if(!dateTouched){
+        if(state.shift === '야간' && now.getHours() < NIGHT_CUTOFF_HOUR && sameDay(state.date, today)){
+          state.date = addDays(today, -1);
+          elDate.value = toInputValue(state.date);
+          save(K.session, toInputValue(state.date));
+        }else if(state.shift === '주간' && !sameDay(state.date, today)){
+          state.date = today;
+          elDate.value = toInputValue(state.date);
+          save(K.session, toInputValue(state.date));
+        }
+      }
       segBtns.forEach(function(x){ x.setAttribute('aria-checked', x === b ? 'true' : 'false'); });
       save(K.shift, state.shift);
+      syncDateQuick();
       render();
     });
   });
@@ -1138,23 +1237,41 @@
     render();
   });
 
-  /* 입력값 초기화: 이 브라우저에 저장된 값(localStorage)을 지우고 빈 틀로 되돌린다 */
+  /* 입력값 초기화: 이 브라우저에 저장된 값(localStorage)을 지우고 빈 틀로 되돌린다.
+     날짜·근무 구분은 현재 시각 기준 기본값(야간 다음 날 아침이면 전날·야간)으로 돌아간다. */
   elReset.addEventListener('click', function(){
-    state.shift = ''; state.team = ''; state.count = ''; state.reporter = '';
+    state.team = ''; state.count = ''; state.reporter = '';
     state.noteHandle = ''; state.noteSpecial = '';
-    state.date = todayDate(); dateTouched = false;
+    var def = getDefaultDutyState(new Date());
+    state.date = def.date;
+    state.shift = def.shift;
+    dateTouched = false;
     try{ Object.keys(K).forEach(function(k){ localStorage.removeItem(K[k]); }); }catch(e){}
+    save(K.session, toInputValue(state.date));
+    save(K.shift, state.shift);
     syncControls();
     render();
   });
 
-  /* 날짜는 항상 당일로 자동 갱신 (사용자가 직접 바꾸지 않은 경우) */
+  /* 날짜 기본값 자동 갱신: 날이 바뀌면(자정이 지나거나 다음 날 다시 열면)
+     사용자가 직접 날짜를 바꾸지 않은 경우에 한해 교대 주기 기본값을 다시 적용한다.
+     (야간 다음 날 아침에는 기본 날짜가 '어제'이므로 단순히 오늘로 바꾸지 않는다.) */
+  var lastToday = todayDate();
   function refreshTodayIfNeeded(){
+    var now = new Date();
+    var t = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if(sameDay(t, lastToday)) return;
+    lastToday = t;
     if(dateTouched) return;
-    var t = todayDate();
-    if(!sameDay(t, state.date)){
-      state.date = t;
-      elDate.value = toInputValue(t);
+    var def = getDefaultDutyState(now);
+    if(!sameDay(def.date, state.date) || def.shift !== state.shift){
+      state.date = def.date;
+      state.shift = def.shift;
+      elDate.value = toInputValue(state.date);
+      segBtns.forEach(function(x){ x.setAttribute('aria-checked', x.dataset.shift === state.shift ? 'true' : 'false'); });
+      save(K.session, toInputValue(state.date));
+      save(K.shift, state.shift);
+      syncDateQuick();
       render();
     }
   }
@@ -1285,8 +1402,24 @@
   document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && !elSheet.hidden) elSheet.hidden = true; });
 
   /* ───────── 시작 ───────── */
+  /* 날짜·근무 구분 초기화: 같은 날짜 세션에서 저장해 둔 근무 구분만 살리고,
+     저장된 세션이 없거나 이전 날짜 세션이면 현재 시각 기준 기본값(getDefaultDutyState)을 적용한다. */
+  function initDateAndShift(){
+    var now = new Date();
+    var def = getDefaultDutyState(now);
+    var savedShift = state.shift;
+    state.date = def.date;
+    if(savedSession === toInputValue(def.date) && (savedShift === '주간' || savedShift === '야간')){
+      state.shift = savedShift;
+    }else{
+      state.shift = def.shift;
+    }
+    save(K.session, toInputValue(state.date));
+    save(K.shift, state.shift);
+    lastToday = todayDate();
+  }
   readSaved();
-  state.date = todayDate();
+  initDateAndShift();
   syncControls();
   render();
   if(document.fonts && document.fonts.ready){
@@ -1294,7 +1427,7 @@
   }
 
   // 검수용 (미니앱 동작에는 영향 없음)
-  window.__dutyReport = { render: render, state: state, canvas: cv, convertVoiceText: convertVoiceText };
+  window.__dutyReport = { render: render, state: state, canvas: cv, convertVoiceText: convertVoiceText, getDefaultDutyState: getDefaultDutyState, cycleKindAt: cycleKindAt };
 })();
 </script>
 </body>
