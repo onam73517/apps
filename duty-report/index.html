@@ -309,7 +309,7 @@
         <button type="button" class="chip" id="clearHandle" aria-pressed="true"><span class="tick" aria-hidden="true">✓</span>비우기(없음)</button>
       </div>
       <textarea class="field" id="noteHandle" rows="3" placeholder="오늘 취급한 내용을 적어 주세요. 비워 두면 '없음'&#10;예) - 절도 사건 1건 검거"></textarea>
-      <p class="voiceNote" id="voiceNoteHandle">휴대폰 자판 아래 🎤 마이크로 말하면 '한건'→'1건', '엔터'→바로 줄바꿈으로 바뀝니다.</p>
+      <p class="voiceNote" id="voiceNoteHandle">휴대폰 자판 아래 🎤 마이크로 말하면 '한건'→'1건'으로 바뀝니다.</p>
     </div>
 
     <div class="group">
@@ -318,7 +318,7 @@
         <button type="button" class="chip" id="clearSpecial" aria-pressed="true"><span class="tick" aria-hidden="true">✓</span>비우기(없음)</button>
       </div>
       <textarea class="field" id="noteSpecial" rows="3" placeholder="기타 특이사항을 적어 주세요. 비워 두면 '없음'&#10;예) - 주취자 보호조치 2건"></textarea>
-      <p class="voiceNote" id="voiceNoteSpecial">휴대폰 자판 아래 🎤 마이크로 말하면 '한건'→'1건', '엔터'→바로 줄바꿈으로 바뀝니다.</p>
+      <p class="voiceNote" id="voiceNoteSpecial">휴대폰 자판 아래 🎤 마이크로 말하면 '한건'→'1건'으로 바뀝니다.</p>
       <p class="hint">둘 다 비워 두면 '주요 취급 및 특이사항 없음'으로 그려집니다.</p>
     </div>
 
@@ -608,9 +608,9 @@
   }
 
   /* ───────── 키보드 음성 입력 자동 변환 — 브라우저 안에서만 처리, 서버·외부 API로 보내는 것 없음 ─────────
-     · 수량 표현: 한건/일건→1건, 두건→2건, 세건/삼건→3건, 네건→4건, 다섯건/오건→5건 … 십일건~구십구건
+     · 수량 표현만 바꾼다: 한건/일건→1건, 두건→2건, 세건/삼건→3건, 네건→4건, 다섯건/오건→5건 … 십일건~구십구건
        (일반 명사 "사건"·지시대명사 "이건"은 바꾸지 않는다. "사 건"처럼 띄어 쓴 경우만 4건)
-     · "엔터" → 줄바꿈(앞이 시작·공백·줄바꿈인 경우만), 줄바꿈 앞뒤 공백 정리 */
+     · 말로 넣은 "엔터"도 글자 그대로 둔다. 사용자가 엔터 키로 넣은 줄바꿈·빈 줄·공백도 건드리지 않는다. */
   var VOICE_SINO_D = { '일':1, '이':2, '삼':3, '사':4, '오':5, '육':6, '칠':7, '팔':8, '구':9 };
   var VOICE_NATIVE_UNIT = { '한':1, '두':2, '세':3, '네':4, '다섯':5, '여섯':6, '일곱':7, '여덟':8, '아홉':9 };
   var VOICE_NATIVE_TEN = { '열':10, '스물':20, '서른':30, '마흔':40, '쉰':50, '예순':60, '일흔':70, '여든':80, '아흔':90 };
@@ -665,32 +665,22 @@
     return { text: out, map: map };
   }
 
-  /* "엔터키·엔터테인먼트·엔터프라이즈" 같은 낱말은 건드리지 않고,
-     앞이 시작·공백·줄바꿈인 "엔터"를 줄바꿈으로 바꾼다 */
-  var RE_VOICE_ENTER = /(^|[ \t\u00A0\r\n])엔터(?!키|테인|프라)/g;
   var RE_VOICE_COUNT = /(?<![\uAC00-\uD7A3\d])([가-힣]+)([ \u00A0]?)건(?=$|[^가-힣]|(?:의|을|를|은|는|이|가|도|만|과|와|로|으로|부터|까지|보다|처럼|마다|씩|정도|째)(?![가-힣]))/g;
-  var RE_VOICE_NL_SPACE = /[ \t\u00A0]*\n[ \t\u00A0]*/g;
-  var RE_VOICE_NL_MULTI = /\n{2,}/g;
 
+  /* 수량 표현(한건→1건 등)만 바꾼다. 그 밖의 글자·줄바꿈·빈 줄·공백은 한 글자도 손대지 않는다 */
   function convertVoiceText(text){
     var t0 = String(text == null ? '' : text);
-    /* 1) "엔터" → 줄바꿈 → 2) 수량 표현 숫자 → 3) 줄바꿈 앞뒤 공백 정리 → 4) 빈 줄 정리 */
-    var r1 = voiceApplyRule(t0, RE_VOICE_ENTER, function(m){ return (m[1] || '') + '\n'; });
-    var r2 = voiceApplyRule(r1.text, RE_VOICE_COUNT, function(m){
+    var r2 = voiceApplyRule(t0, RE_VOICE_COUNT, function(m){
       var v = parseVoiceCount(m[1], m[2].length > 0);
       return v == null ? null : v + '건';
     });
-    var r3 = voiceApplyRule(r2.text, RE_VOICE_NL_SPACE, function(){ return '\n'; });
-    var r4 = voiceApplyRule(r3.text, RE_VOICE_NL_MULTI, function(){ return '\n'; });
-    var map = new Array(t0.length + 1);
-    for(var i = 0; i <= t0.length; i++) map[i] = r4.map[r3.map[r2.map[r1.map[i]]]];
-    return { text: r4.text, map: map };
+    return { text: r2.text, map: r2.map };
   }
 
-  /* 두 textarea에 자동 변환 연결
-     · IME 조합 중에도 "엔터"·수량 표현이 완성되면 기다리지 않고 바로 치환한다.
-     · 조합 중에 textarea.value를 직접 바꾸면 안드로이드 IME 조합 버퍼에 치환 전 글자가 남기 쉬워
-       치환 직후 blur()→focus({preventScroll:true})로 조합을 짧게 끊고 곧바로 다시 포커스한다(키보드 유지). */
+  /* 두 textarea에 수량 자동 변환 연결
+     · IME 조합 중(compositionstart~compositionend)에는 textarea.value를 건드리지 않는다.
+     · 비조합 input과 compositionend 뒤에만 수량 표현을 치환한다.
+     · 포커스를 뺐다 넣는 blur()/focus()와 줄바꿈 정리 코드는 두지 않는다(자판 엔터 키 줄바꿈 유지). */
   function attachVoiceConversion(el, sync){
     var composing = false;
     var timer = null;
@@ -698,7 +688,7 @@
     function applyConvert(){
       var before = el.value;
       var res = convertVoiceText(before);
-      if(res.text === before) return null;
+      if(res.text === before) return false;
       var ss = el.selectionStart, se = el.selectionEnd, sd = el.selectionDirection;
       var st = el.scrollTop;
       el.value = res.text;
@@ -708,28 +698,15 @@
         if(v == null) return len;
         return Math.max(0, Math.min(len, v));
       }
-      var sel = { ss: pos(ss), se: pos(se), sd: sd || 'none', st: st };
-      try{ el.setSelectionRange(sel.ss, sel.se, sd || undefined); }catch(e){}
+      try{ el.setSelectionRange(pos(ss), pos(se), sd || undefined); }catch(e){}
       el.scrollTop = st;
-      return sel;
+      return true;
     }
 
-    /* 조합 버퍼 정리: 같은 동작 안에서 blur→focus를 하면 키보드가 닫히지 않고 조합만 끊긴다 */
-    function refreshIme(sel){
-      try{ el.blur(); }catch(e){}
-      try{ el.focus({ preventScroll: true }); }catch(e){ try{ el.focus(); }catch(e2){} }
-      try{ el.setSelectionRange(sel.ss, sel.se, sel.sd === 'none' ? undefined : sel.sd); }catch(e){}
-      el.scrollTop = sel.st;
-    }
-
-    function run(composingNow){
-      var sel = applyConvert();
-      if(sel && composingNow){
-        composing = false;
-        refreshIme(sel);
-      }
+    function run(){
+      var changed = applyConvert();
       sync();
-      return !!sel;
+      return changed;
     }
 
     el.addEventListener('compositionstart', function(){ composing = true; });
@@ -739,18 +716,14 @@
       timer = setTimeout(function(){
         timer = null;
         if(composing) return;
-        run(false);
+        run();
       }, 0);
     });
-    /* 조합 중에도 완성된 "엔터"·수량 표현이 들어오면 즉시 치환한다 */
-    el.addEventListener('compositionupdate', function(){
-      if(!composing) composing = true;
-      run(true);
-    });
     el.addEventListener('input', function(ev){
-      var inComp = composing || !!(ev && ev.isComposing);
       if(timer){ clearTimeout(timer); timer = null; }
-      run(inComp);
+      var inComp = composing || !!(ev && ev.isComposing);
+      if(inComp) return;   /* 조합 중에는 textarea.value를 건드리지 않는다 */
+      run();
     });
     el.addEventListener('blur', function(){
       if(composing) return;
@@ -1146,7 +1119,7 @@
     syncClearButtons();
     render();
   }
-  /* 주요 취급사항·특이사항: 키보드 음성 입력 자동 변환(수량→숫자, 엔터→즉시 줄바꿈) + 안드로이드 IME 조합 대응 */
+  /* 주요 취급사항·특이사항: 키보드 음성 입력 자동 변환(수량→숫자만, 줄바꿈·엔터는 그대로) */
   attachVoiceConversion(elHandle, syncHandleFromInput);
   attachVoiceConversion(elSpecial, syncSpecialFromInput);
 
